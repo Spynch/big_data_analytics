@@ -1,0 +1,166 @@
+version: 1
+schema: dv
+diagram: task/schema.png
+
+record_source: social_network
+hash_keys:
+  algorithm: SHA-256
+  input_encoding: UTF-8
+  output_encoding: lowercase_hex
+  sql_type: VARCHAR(64)
+  separator: '|'
+  input_format: 'social_network|<domain>|<id1>[|<id2>]'
+  canonical_id:
+    sql_type: BIGINT
+    pattern: '^[0-9]+$'
+    normalization: 'Убрать внешние пробелы, проверить ASCII-цифры, записать десятичное число без ведущих нулей.'
+    minimum: 0
+    maximum: 9223372036854775807
+  vectors:
+    'social_network|person|0': cba9b8fe65e255c84c2db6bae7f5297192ea40d35afd7d8959665fe732c39725
+    'social_network|group|0': aabede67c2df1eb27e243094faf5c03e0f7a0672a6ee665bbd14f8aebb70227f
+    'social_network|message|42': b78daa0487b31774145e3dfe3c70394c9f701ed364869a78c9016676645698f7
+    'social_network|chat_owner|0|12': 80728b40bd33d5e06bd0077c71d86f5044e37a7dd5ff83502a85d1ed5fd837ef
+    'social_network|person_chat|0|42': d12465488febda76ac4cb91dd9010ad66c75912648615b0ce0c1b5c9311895ec
+    'social_network|message_group|42|12': 57e3a23834e35b6dff5ee2d9fe74ad42c3e91e5381ffc527dd6a566d607f6183
+
+tables:
+  h_people:
+    kind: hub
+    primary_key: [hk_person_id]
+    unique_by: [person_id]
+    hash_key: {domain: person, components: [person_id]}
+    columns:
+      hk_person_id: {type: VARCHAR(64), nullable: false}
+      person_id: {type: BIGINT, nullable: false}
+      source: {type: VARCHAR(32), nullable: false}
+      load_date: {type: TIMESTAMPTZ(6), nullable: false}
+  h_groups:
+    kind: hub
+    primary_key: [hk_group_id]
+    unique_by: [group_id]
+    hash_key: {domain: group, components: [group_id]}
+    columns:
+      hk_group_id: {type: VARCHAR(64), nullable: false}
+      group_id: {type: BIGINT, nullable: false}
+      created_date: {type: TIMESTAMP(6), nullable: true}
+      source: {type: VARCHAR(32), nullable: false}
+      load_date: {type: TIMESTAMPTZ(6), nullable: false}
+  h_chats:
+    kind: hub
+    primary_key: [hk_msg_id]
+    unique_by: [msg_id]
+    hash_key: {domain: message, components: [msg_id]}
+    columns:
+      hk_msg_id: {type: VARCHAR(64), nullable: false}
+      msg_id: {type: BIGINT, nullable: false}
+      msg_time: {type: TIMESTAMP(6), nullable: false}
+      source: {type: VARCHAR(32), nullable: false}
+      load_date: {type: TIMESTAMPTZ(6), nullable: false}
+  l_chat_owners:
+    kind: link
+    primary_key: [hk_l_owner_id]
+    unique_by: [hk_person_id, hk_group_id]
+    hash_key: {domain: chat_owner, components: [person_id, group_id]}
+    columns:
+      hk_l_owner_id: {type: VARCHAR(64), nullable: false}
+      hk_person_id: {type: VARCHAR(64), nullable: false}
+      hk_group_id: {type: VARCHAR(64), nullable: false}
+      source: {type: VARCHAR(32), nullable: false}
+      load_date: {type: TIMESTAMPTZ(6), nullable: false}
+  l_person_chat:
+    kind: link
+    primary_key: [hk_l_person_chat]
+    unique_by: [hk_person_id, hk_msg_id]
+    hash_key: {domain: person_chat, components: [person_id, msg_id]}
+    columns:
+      hk_l_person_chat: {type: VARCHAR(64), nullable: false}
+      hk_person_id: {type: VARCHAR(64), nullable: false}
+      hk_msg_id: {type: VARCHAR(64), nullable: false}
+      source: {type: VARCHAR(32), nullable: false}
+      load_date: {type: TIMESTAMPTZ(6), nullable: false}
+  l_groups:
+    kind: link
+    primary_key: [hk_l_group_id]
+    unique_by: [hk_msg_id]
+    hash_key: {domain: message_group, components: [msg_id, group_id]}
+    columns:
+      hk_l_group_id: {type: VARCHAR(64), nullable: false}
+      hk_msg_id: {type: VARCHAR(64), nullable: false}
+      hk_group_id: {type: VARCHAR(64), nullable: false}
+      source: {type: VARCHAR(32), nullable: false}
+      load_date: {type: TIMESTAMPTZ(6), nullable: false}
+  s_person_info:
+    kind: satellite
+    primary_key: []
+    unique_by: [hk_person_id, load_date]
+    change_columns: [name, date_of_birthday, country, phone, e-mail]
+    columns:
+      hk_person_id: {type: VARCHAR(64), nullable: false}
+      name: {type: VARCHAR(512), nullable: true}
+      date_of_birthday: {type: DATE, nullable: true}
+      country: {type: VARCHAR(256), nullable: true}
+      phone: {type: VARCHAR(64), nullable: true}
+      e-mail: {type: VARCHAR(320), nullable: true, sql_identifier: '"e-mail"'}
+      source: {type: VARCHAR(32), nullable: false}
+      load_date: {type: TIMESTAMPTZ(6), nullable: false}
+  s_group_info:
+    kind: satellite
+    primary_key: []
+    unique_by: [hk_group_id, load_date]
+    change_columns: [title, status]
+    columns:
+      hk_group_id: {type: VARCHAR(64), nullable: false}
+      title: {type: VARCHAR(512), nullable: true}
+      status: {type: VARCHAR(32), nullable: true}
+      source: {type: VARCHAR(32), nullable: false}
+      load_date: {type: TIMESTAMPTZ(6), nullable: false}
+  s_chat_info:
+    kind: satellite
+    primary_key: []
+    unique_by: [hk_msg_id]
+    change_columns: [text_msg, msg_from, msg_to, status]
+    columns:
+      hk_msg_id: {type: VARCHAR(64), nullable: false}
+      text_msg: {type: VARCHAR(65000), nullable: false}
+      msg_from: {type: BIGINT, nullable: false}
+      msg_to: {type: BIGINT, nullable: false}
+      status: {type: VARCHAR(32), nullable: true}
+      source: {type: VARCHAR(32), nullable: false}
+
+# Единственные объявляемые FK. Имена в from и to относятся к схеме dv.
+foreign_keys:
+  - {from: l_chat_owners.hk_person_id, to: h_people.hk_person_id}
+  - {from: l_chat_owners.hk_group_id, to: h_groups.hk_group_id}
+  - {from: l_person_chat.hk_person_id, to: h_people.hk_person_id}
+  - {from: l_person_chat.hk_msg_id, to: h_chats.hk_msg_id}
+  - {from: l_groups.hk_msg_id, to: h_chats.hk_msg_id}
+  - {from: s_person_info.hk_person_id, to: h_people.hk_person_id}
+  - {from: s_chat_info.hk_msg_id, to: h_chats.hk_msg_id}
+
+logical_joins:
+  - left: l_groups.hk_group_id
+    right: s_group_info.hk_group_id
+    cardinality: many_to_many
+    diagram_edge: true
+    foreign_key: false
+
+# Проверки загрузчика в дополнение к проверкам объявленных FK и unique_by.
+integrity_checks:
+  - {from: l_groups.hk_group_id, to: h_groups.hk_group_id}
+  - {from: s_group_info.hk_group_id, to: h_groups.hk_group_id}
+  - {from: s_chat_info.msg_from, to: h_people.person_id}
+  - {from: s_chat_info.msg_to, to: h_people.person_id}
+  - 'Каждому h_chats соответствуют одна строка l_groups и одна строка s_chat_info.'
+  - 'Обе текущие пары (msg_from, msg_id) и (msg_to, msg_id) присутствуют в l_person_chat. Самопереписка образует одну пару.'
+
+fixture_rows:
+  h_people: 24
+  h_groups: 15
+  h_chats: 10
+  l_chat_owners: 9
+  l_person_chat: 20
+  l_groups: 10
+  s_person_info: 4
+  s_group_info: 9
+  s_chat_info: 10

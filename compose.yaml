@@ -1,0 +1,242 @@
+name: big-data-analytics
+
+x-vertica-env: &vertica-env
+  VERTICA_HOST: vertica
+  VERTICA_PORT: "5433"
+  VERTICA_DATABASE: social_network
+
+x-project-env: &project-env
+  PYTHONPATH: /project
+  SOURCE_DIR: /project/task
+
+x-airflow-env: &airflow-env
+  <<: [*vertica-env, *project-env]
+  AIRFLOW__CORE__EXECUTOR: LocalExecutor
+  AIRFLOW__CORE__PARALLELISM: "4"
+  AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+  AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+  AIRFLOW__CORE__DAGS_FOLDER: /project/dags
+  AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: admin:admin,monitor:viewer
+  AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE: /opt/airflow/auth/passwords.json
+  AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:?set AIRFLOW_FERNET_KEY in .env}
+  AIRFLOW__DATABASE__SQL_ALCHEMY_CONN_CMD: python /project/scripts/infra/airflow_setup.py database-uri
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+  AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:?set AIRFLOW_JWT_SECRET in .env}
+  AIRFLOW__API__SECRET_KEY: ${AIRFLOW_API_SECRET:?set AIRFLOW_API_SECRET in .env}
+  AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-api-server:8080/execution/
+  AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+
+x-airflow: &airflow
+  build:
+    context: .
+    target: airflow
+  image: big-data-analytics-airflow:3.2.2
+  environment: *airflow-env
+  volumes:
+    - ./scripts/infra:/project/scripts/infra:ro
+    - airflow-logs:/opt/airflow/logs
+    - airflow-auth:/opt/airflow/auth
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:17.11@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
+    environment:
+      POSTGRES_DB: airflow
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -U, airflow, -d, airflow]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  vertica:
+    image: opentext/vertica-k8s:25.4.0-0@sha256:a32de6bc8e76356d1b9cf6274ae7947606b23e1a9cefa08095bfd3bb1a2a1abd
+    platform: linux/amd64
+    user: root
+    init: true
+    entrypoint: [bash, /vertica-entrypoint.sh]
+    shm_size: 1gb
+    stop_grace_period: 60s
+    environment:
+      VERTICA_DATABASE: social_network
+      VERTICA_ADMIN_PASSWORD: ${VERTICA_ADMIN_PASSWORD:?set VERTICA_ADMIN_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:${VERTICA_HOST_PORT:-5433}:5433"
+    volumes:
+      - vertica-data:/data
+      - vertica-config:/opt/vertica/config
+      - ./scripts/infra/vertica-entrypoint.sh:/vertica-entrypoint.sh:ro
+    healthcheck:
+      test: [CMD-SHELL, 'VSQL_PASSWORD="$$VERTICA_ADMIN_PASSWORD" /opt/vertica/bin/vsql -h 127.0.0.1 -U dbadmin -d "$$VERTICA_DATABASE" -tAc "SELECT 1"']
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 45s
+    restart: unless-stopped
+
+  vertica-init:
+    build:
+      context: .
+      target: runtime
+    image: big-data-analytics-runtime:3.12.12
+    command: [python, scripts/infra/db.py, bootstrap]
+    volumes:
+      - ./scripts:/project/scripts:ro
+      - ./sql:/project/sql:ro
+      - ./contracts:/project/contracts:ro
+      - ./src:/project/src:ro
+      - ./task:/project/task:ro
+    environment:
+      <<: *vertica-env
+      VERTICA_USER: dbadmin
+      VERTICA_PASSWORD: ${VERTICA_ADMIN_PASSWORD:?set VERTICA_ADMIN_PASSWORD in .env}
+      VERTICA_LOADER_PASSWORD: ${VERTICA_LOADER_PASSWORD:?set VERTICA_LOADER_PASSWORD in .env}
+      VERTICA_MONITOR_PASSWORD: ${VERTICA_MONITOR_PASSWORD:?set VERTICA_MONITOR_PASSWORD in .env}
+      VERTICA_READER_PASSWORD: ${VERTICA_READER_PASSWORD:?set VERTICA_READER_PASSWORD in .env}
+    depends_on:
+      vertica:
+        condition: service_healthy
+
+  airflow-init:
+    <<: *airflow
+    command: [bash, -ec, 'python /project/scripts/infra/airflow_setup.py seed-users && airflow db migrate']
+    environment:
+      <<: *airflow-env
+      AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?set AIRFLOW_ADMIN_PASSWORD in .env}
+      AIRFLOW_MONITOR_PASSWORD: ${AIRFLOW_MONITOR_PASSWORD:?set AIRFLOW_MONITOR_PASSWORD in .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  airflow-api-server:
+    <<: *airflow
+    command: api-server
+    ports:
+      - "127.0.0.1:${AIRFLOW_HOST_PORT:-8080}:8080"
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD, curl, --fail, http://127.0.0.1:8080/api/v2/monitor/health]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  airflow-scheduler:
+    <<: *airflow
+    command: scheduler
+    volumes: &airflow-project-volumes
+      - ./scripts/infra:/project/scripts/infra:ro
+      - ./dags:/project/dags:ro
+      - ./src:/project/src:ro
+      - ./sql:/project/sql:ro
+      - ./config:/project/config:ro
+      - ./contracts:/project/contracts:ro
+      - ./task:/project/task:ro
+      - airflow-logs:/opt/airflow/logs
+    environment:
+      <<: *airflow-env
+      VERTICA_USER: social_loader
+      VERTICA_PASSWORD: ${VERTICA_LOADER_PASSWORD:?set VERTICA_LOADER_PASSWORD in .env}
+    depends_on:
+      airflow-api-server:
+        condition: service_healthy
+      vertica-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD, curl, --fail, http://127.0.0.1:8974/health]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  airflow-dag-processor:
+    <<: *airflow
+    command: dag-processor
+    volumes: *airflow-project-volumes
+    environment:
+      <<: *airflow-env
+      AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL: "15"
+      AIRFLOW__DAG_PROCESSOR__MIN_FILE_PROCESS_INTERVAL: "15"
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD-SHELL, 'airflow jobs check --job-type DagProcessorJob --hostname "$$HOSTNAME"']
+      interval: 15s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+
+  monitoring:
+    profiles: [apps, monitoring]
+    build:
+      context: .
+      target: runtime
+    image: big-data-analytics-runtime:3.12.12
+    command: [python, -m, "${MONITOR_MODULE:-src.monitoring}"]
+    volumes:
+      - ./scripts/infra:/project/scripts/infra:ro
+      - ./src/monitoring:/project/src/monitoring:ro
+      - ./config:/project/config:ro
+    environment:
+      <<: [*vertica-env, *project-env]
+      VERTICA_USER: social_monitor
+      VERTICA_PASSWORD: ${VERTICA_MONITOR_PASSWORD:?set VERTICA_MONITOR_PASSWORD in .env}
+      AIRFLOW_API_URL: http://airflow-api-server:8080
+      AIRFLOW_PUBLIC_URL: http://localhost:${AIRFLOW_HOST_PORT:-8080}
+      AIRFLOW_API_USERNAME: monitor
+      AIRFLOW_API_PASSWORD: ${AIRFLOW_MONITOR_PASSWORD:?set AIRFLOW_MONITOR_PASSWORD in .env}
+      MONITOR_POLL_SECONDS: ${MONITOR_POLL_SECONDS:-60}
+      MONITOR_STALE_SECONDS: ${MONITOR_STALE_SECONDS:-180}
+    depends_on:
+      vertica-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD, python, -m, scripts.infra.db, monitor-health]
+      interval: 15s
+      timeout: 10s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+
+  dashboard:
+    profiles: [apps, dashboard]
+    build:
+      context: .
+      target: dashboard
+    image: big-data-analytics-dashboard:3.12.12
+    command: [streamlit, run, "${DASHBOARD_ENTRYPOINT:-dashboard/app.py}", --server.address=0.0.0.0, --server.headless=true]
+    volumes:
+      - ./dashboard:/project/dashboard:ro
+    environment:
+      <<: [*vertica-env, *project-env]
+      VERTICA_USER: social_reader
+      VERTICA_PASSWORD: ${VERTICA_READER_PASSWORD:?set VERTICA_READER_PASSWORD in .env}
+      AIRFLOW_PUBLIC_URL: http://localhost:${AIRFLOW_HOST_PORT:-8080}
+    ports:
+      - "127.0.0.1:${DASHBOARD_HOST_PORT:-8501}:8501"
+    depends_on:
+      vertica-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD, python, -c, 'from urllib.request import urlopen; urlopen("http://127.0.0.1:8501/_stcore/health", timeout=3).close()']
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+  vertica-data:
+  vertica-config:
+  airflow-logs:
+  airflow-auth:

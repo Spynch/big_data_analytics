@@ -1,0 +1,155 @@
+version: 1
+schema: dm
+dv_contract: contracts/dv_schema.yaml
+
+analytics:
+  activity_date: CAST(dv.h_chats.msg_time AS DATE)
+  message_key: dv.h_chats.hk_msg_id
+  message_group: dv.l_groups.hk_group_id
+  sender: dv.s_chat_info.msg_from
+  recipient: dv.s_chat_info.msg_to
+  participants: 'Объединение отправителей и получателей с удалением повторов в пределах детализации витрины.'
+  labels: 'Выбрать одну строку с максимальным load_date на ключ в каждом историческом сателлите. Присоединить LEFT JOIN. При NULL показать бизнес-идентификатор.'
+  publication: 'Полный пересчёт трёх витрин в одной DML-транзакции после проверки DV. При откате остаётся предыдущая публикация.'
+  refreshed_at: 'Одна отметка UTC для всех строк успешной публикации. При пустой витрине время из строк недоступно.'
+  filters:
+    period: 'Включительные границы по activity_date для всех трёх витрин.'
+    group: 'Фильтр по group_id в group_activity_daily. Две другие витрины показывают активность по всем группам.'
+  fixture_totals:
+    message_count: 10
+    group_count: 9
+    sender_count: 6
+    recipient_count: 5
+    participant_count: 11
+    sent_count: 10
+    received_count: 10
+  distinct_totals: 'Уникальные значения за период считать по фактам в пределах периода. Сумма дневных DISTINCT не является количеством уникальных значений за период.'
+
+monitoring:
+  expected_registry: config/jobs.yaml
+  actual_schedule:
+    cron: Airflow DAG details timetable_summary
+    metadata: Airflow DAG details params.schedule_audit.value
+    timezone: 'Часовой пояс из сериализованных параметров самого timetable. При отсутствии параметра использовать timezone из DAG details.'
+  timezone: UTC
+  default_poll_seconds: 60
+  default_stale_after_seconds: 180
+  freshness: 'Возраст считать от observed_at. UNKNOWN применяется при отсутствии успешного наблюдения, ошибке последнего опроса или возрасте не менее порога. Сохранять последние факты и observed_at, чтобы показывать их возраст.'
+  missing_runs: 'Сверять полные наблюдения плановых запусков с тиками CronTriggerTimetable за период действия расписания. Учитывать catchup, явно запланированные отключения и задержку старта. Ручной и восстановительный запуск не замещают плановый слот.'
+
+marts:
+  group_activity_daily:
+    grain: 'Одна строка на день и группу с сообщениями.'
+    key: [activity_date, group_id]
+    columns:
+      activity_date: {type: DATE, nullable: false}
+      group_id: {type: BIGINT, nullable: false, from: dv.h_groups.group_id}
+      group_title: {type: VARCHAR(512), nullable: true, from: dv.s_group_info.title}
+      message_count: {type: BIGINT, nullable: false, calculation: 'Число уникальных сообщений.'}
+      sender_count: {type: BIGINT, nullable: false, calculation: 'Число уникальных отправителей.'}
+      recipient_count: {type: BIGINT, nullable: false, calculation: 'Число уникальных получателей.'}
+      participant_count: {type: BIGINT, nullable: false, calculation: 'Число уникальных участников переписки в группе.'}
+      refreshed_at: {type: TIMESTAMPTZ(6), nullable: false}
+  person_activity_daily:
+    grain: 'Одна строка на день и человека, который отправил или получил сообщение.'
+    key: [activity_date, person_id]
+    columns:
+      activity_date: {type: DATE, nullable: false}
+      person_id: {type: BIGINT, nullable: false, from: dv.h_people.person_id}
+      person_name: {type: VARCHAR(512), nullable: true, from: dv.s_person_info.name}
+      sent_count: {type: BIGINT, nullable: false, calculation: 'Число уникальных сообщений, у которых человек указан как отправитель.'}
+      received_count: {type: BIGINT, nullable: false, calculation: 'Число уникальных сообщений, у которых человек указан как получатель.'}
+      active_group_count: {type: BIGINT, nullable: false, calculation: 'Число уникальных групп объединения отправленных и полученных сообщений.'}
+      refreshed_at: {type: TIMESTAMPTZ(6), nullable: false}
+  message_activity_daily:
+    grain: 'Одна строка на день с сообщениями по всем группам.'
+    key: [activity_date]
+    columns:
+      activity_date: {type: DATE, nullable: false}
+      message_count: {type: BIGINT, nullable: false, calculation: 'Число уникальных сообщений.'}
+      active_group_count: {type: BIGINT, nullable: false, calculation: 'Число уникальных групп с сообщениями.'}
+      sender_count: {type: BIGINT, nullable: false, calculation: 'Число уникальных отправителей.'}
+      participant_count: {type: BIGINT, nullable: false, calculation: 'Число уникальных участников переписки по всем группам.'}
+      refreshed_at: {type: TIMESTAMPTZ(6), nullable: false}
+  sys_schedule_audit:
+    grain: 'Одна строка на задачу из реестра или фактическую задачу проверяемого DAG.'
+    key: [dag_id, task_id]
+    columns:
+      dag_id: {type: VARCHAR(250), nullable: false}
+      task_id: {type: VARCHAR(250), nullable: false}
+      expected_cron: {type: VARCHAR(256), nullable: true}
+      expected_timezone: {type: VARCHAR(64), nullable: true}
+      expected_enabled: {type: BOOLEAN, nullable: true}
+      actual_cron: {type: VARCHAR(256), nullable: true}
+      actual_timezone: {type: VARCHAR(64), nullable: true}
+      actual_is_paused: {type: BOOLEAN, nullable: true}
+      dag_exists: {type: BOOLEAN, nullable: true}
+      task_exists: {type: BOOLEAN, nullable: true}
+      dependencies_match: {type: BOOLEAN, nullable: true}
+      expected_cron_valid: {type: BOOLEAN, nullable: true}
+      actual_cron_valid: {type: BOOLEAN, nullable: true}
+      settings_match: {type: BOOLEAN, nullable: true, description: 'Совпадение расписания, зоны, timetable и включённости, где эти настройки сопоставимы.'}
+      import_error: {type: VARCHAR(2048), nullable: true}
+      next_expected_run_at: {type: TIMESTAMPTZ(6), nullable: true}
+      observed_at: {type: TIMESTAMPTZ(6), nullable: true}
+      status: {type: VARCHAR(32), nullable: false}
+      detail: {type: VARCHAR(2048), nullable: true}
+      observation_age_seconds: {type: BIGINT, nullable: true}
+      is_stale: {type: BOOLEAN, nullable: false}
+      last_poll_at: {type: TIMESTAMPTZ(6), nullable: true}
+      poll_succeeded: {type: BOOLEAN, nullable: true}
+    null_policy: 'NULL означает, что значение отсутствует, неприменимо или ещё не наблюдалось. FALSE для dag_exists и task_exists требует успешной сверки. Ошибка импорта должна быть связана с проверяемым DAG или его файлом.'
+    status_priority:
+      - UNKNOWN
+      - IMPORT_ERROR
+      - INVALID_CRON
+      - MISSING_DAG
+      - MISSING_TASK
+      - UNEXPECTED_TASK
+      - SCHEDULE_MISMATCH
+      - TIMEZONE_MISMATCH
+      - UNEXPECTED_PAUSE
+      - UNEXPECTED_ENABLE
+      - DEPENDENCY_MISMATCH
+      - OK
+  sys_execution_status:
+    grain: 'Одна строка на попытку задачи, на ожидаемую задачу в плановом слоте без запуска или на задачу без известных запусков при недоступном наблюдении.'
+    actual_key: [dag_id, task_id, run_id, map_index, try_number]
+    expected_key: [dag_id, task_id, expected_run_id]
+    unknown_key: [dag_id, task_id]
+    columns:
+      dag_id: {type: VARCHAR(250), nullable: false}
+      task_id: {type: VARCHAR(250), nullable: false}
+      run_id: {type: VARCHAR(250), nullable: true}
+      expected_run_id: {type: VARCHAR(20), nullable: true, description: 'UTC-метка тика в формате YYYY-MM-DDTHH:MM:SSZ. Используется, пока run_id отсутствует.'}
+      run_type: {type: VARCHAR(32), nullable: false, values: [SCHEDULED, MANUAL, BACKFILL]}
+      map_index: {type: INTEGER, nullable: true, description: 'Индекс Airflow. У фактической немаппированной задачи равен -1.'}
+      try_number: {type: INTEGER, nullable: true, description: 'Номер попытки Airflow. До первой попытки у фактического экземпляра используется 0.'}
+      scheduled_at: {type: TIMESTAMPTZ(6), nullable: true}
+      queued_at: {type: TIMESTAMPTZ(6), nullable: true}
+      started_at: {type: TIMESTAMPTZ(6), nullable: true}
+      finished_at: {type: TIMESTAMPTZ(6), nullable: true}
+      duration_seconds: {type: FLOAT, nullable: true, calculation: 'finished_at минус started_at. Для выполняющейся задачи использовать observed_at вместо finished_at.'}
+      delay_seconds: {type: FLOAT, nullable: true, calculation: 'started_at минус scheduled_at. Для ещё не стартовавшего ожидаемого запуска использовать observed_at вместо started_at. Минимальное значение 0.'}
+      airflow_state: {type: VARCHAR(64), nullable: true}
+      status: {type: VARCHAR(32), nullable: false}
+      error_summary: {type: VARCHAR(2048), nullable: true}
+      log_url: {type: VARCHAR(2048), nullable: true}
+      observed_at: {type: TIMESTAMPTZ(6), nullable: true}
+      observation_age_seconds: {type: BIGINT, nullable: true}
+      is_stale: {type: BOOLEAN, nullable: false}
+      last_poll_at: {type: TIMESTAMPTZ(6), nullable: true}
+      poll_succeeded: {type: BOOLEAN, nullable: true}
+    unknown_key_scope: 'Служебная строка UNKNOWN для задачи без строк факта и ожидания. run_id и expected_run_id равны NULL.'
+    reconciliation: 'Подтверждённый плановый запуск замещает строку ожидания. Состояние попытки обновляется по её ключу, предыдущие попытки сохраняются. У строки без run_id поля map_index и try_number равны NULL.'
+    statuses:
+      UNKNOWN: 'Наблюдение отсутствует, устарело или недоступно по правилам freshness. Имеет приоритет над остальными состояниями.'
+      WAITING: 'Экземпляр ещё ожидает запуска или плановый слот находится в пределах допустимой задержки.'
+      RUNNING: 'Задача выполняется в пределах порога длительности.'
+      SUCCESS: 'Попытка успешно завершилась.'
+      FAILED: 'Попытка завершилась ошибкой.'
+      UP_FOR_RETRY: 'Airflow ожидает повторную попытку.'
+      SKIPPED: 'Задача пропущена.'
+      UPSTREAM_FAILED: 'Задача заблокирована ошибкой зависимости.'
+      LONG_RUNNING: 'Выполняющаяся задача превысила допустимую длительность.'
+      MISSING_RUN: 'Плановый DAG-запуск отсутствует после допустимой задержки по результатам полного актуального опроса.'

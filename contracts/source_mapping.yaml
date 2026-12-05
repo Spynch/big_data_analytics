@@ -1,0 +1,221 @@
+version: 1
+dv_contract: contracts/dv_schema.yaml
+record_source: social_network
+
+csv:
+  encoding: windows-1251
+  delimiter: ','
+  quotechar: '"'
+  doublequote: true
+  strict: true
+  header: exact_order
+  record_number_base: 1
+  record_number_excludes_header: true
+  wrapped_records:
+    file: chats.csv
+    trigger_field_count: 1
+    expected_field_count: 6
+    maximum_extra_parses: 1
+    rule: 'Разобрать единственное поле тем же CSV-диалектом. Требуется ровно одна запись из шести полей, прошедшая обычные проверки.'
+  text_policy: 'Сохранять содержимое CSV-поля после разбора, включая пробелы, кавычки, ссылки и переводы строк. Ровно пустое значение необязательного поля преобразуется в NULL.'
+  text_length_unit: utf8_bytes
+  invalid_record_policy: 'Ошибку в полях записи отметить как REJECTED с причиной. Остальные валидные записи файла сохраняются. Ошибка декодирования, заголовка или синтаксиса внешнего CSV отклоняет файл целиком. Ошибка чтения байтов прерывает запуск, поскольку хеш файла недоступен. Длины строк проверяются до записи в Vertica.'
+  repeated_key_policy: 'В пределах одного файла первая валидная запись бизнес-ключа по порядку CSV получает ACCEPTED. Последующая запись с теми же подготовленными значениями получает DUPLICATE, с отличающимися значениями — REJECTED с причиной. В типизированные таблицы stg записываются только строки ACCEPTED.'
+
+parsers:
+  id:
+    type: BIGINT
+    rules_ref: contracts/dv_schema.yaml#hash_keys.canonical_id
+  date:
+    type: DATE
+    format: 'YYYY-MM-DD'
+  source_timestamp:
+    type: TIMESTAMP(6)
+    format: 'YYYY-MM-DD HH:MM:SS[.fraction]'
+    max_input_fraction_digits: 6
+    timezone: null
+  message_timestamp:
+    type: TIMESTAMP(6)
+    format: 'YYYY-MM-DD HH:MM:SS[.fraction]'
+    max_input_fraction_digits: 9
+    truncate_fraction_digits_to: 6
+    timezone: null
+    preserve_input_in: stg.chats.msg_time_raw
+
+staging:
+  batch_table: stg.load_batches
+  batch_columns:
+    batch_id: {type: VARCHAR(36), nullable: false}
+    load_date: {type: TIMESTAMPTZ(6), nullable: false}
+  shared_row_columns:
+    batch_id: {type: VARCHAR(36), nullable: false}
+    file_name: {type: VARCHAR(255), nullable: false}
+    file_sha256: {type: VARCHAR(64), nullable: false}
+    record_number: {type: BIGINT, nullable: false}
+  row_identity: [batch_id, file_name, file_sha256, record_number]
+  file_identity: [record_source, file_name, file_sha256]
+  file_sha256: 'SHA-256 исходных байтов, 64 строчных шестнадцатеричных символа.'
+  file_audit_table: stg.source_files
+  record_audit_table: stg.source_records
+  file_statuses: [LOADED, REJECTED, DUPLICATE]
+  duplicate_file_batch_pointer: stg.source_files.original_batch_id
+  audit_required: [batch_id, file_name, file_sha256, record_number, received_at, outcome, rejection_reason]
+  audit_outcomes: [ACCEPTED, REJECTED, DUPLICATE]
+  technical_timezone: UTC
+
+recovery:
+  staged_batch_filter: 'В партии есть хотя бы один stg.source_files.status = LOADED с accepted_count > 0.'
+  already_applied_vault: ops.dv_batches
+  already_published: ops.airflow_published_batches
+  pending_order: [load_date, batch_id]
+  batch_selection: 'Передать в DAG исходные партии с принятыми строками из stg.load_batches без отметки публикации. Выбор производится независимо от обнаружения новых файлов.'
+  duplicate_file: 'DUPLICATE указывает на original_batch_id и создаёт только аудит. Для восстановления используются строки исходной партии и её load_date.'
+  vault_entrypoint: 'src.vault.load_vault(connection, batch_id)'
+  vault_transaction: 'Хабы, линки, сателлиты, проверки и отметка применения фиксируются вместе. Повтор применённой партии безопасен.'
+  publication_completion: 'После фиксации пересчёта витрин записать отметки для обработанных партий. Если отметки отсутствуют после сбоя, пересчёт повторяется.'
+
+files:
+  people.csv:
+    path: task/people.csv
+    stage: stg.people
+    header: [id, name, registration_date, country, date_of_birthday, phone, e-mail]
+    business_key: [person_id]
+    fixture: {records: 4, wrapped: 0}
+    fields:
+      id:
+        stage_column: person_id
+        parser: id
+        nullable: false
+        dv_targets: [h_people.person_id]
+      name:
+        stage_column: name
+        type: VARCHAR(512)
+        nullable: true
+        dv_targets: [s_person_info.name]
+      registration_date:
+        stage_column: registration_date
+        parser: source_timestamp
+        nullable: true
+        dv_targets: []
+      country:
+        stage_column: country
+        type: VARCHAR(256)
+        nullable: true
+        dv_targets: [s_person_info.country]
+      date_of_birthday:
+        stage_column: date_of_birthday
+        parser: date
+        nullable: true
+        dv_targets: [s_person_info.date_of_birthday]
+      phone:
+        stage_column: phone
+        type: VARCHAR(64)
+        nullable: true
+        dv_targets: [s_person_info.phone]
+      e-mail:
+        stage_column: email
+        type: VARCHAR(320)
+        nullable: true
+        dv_targets: [s_person_info.e-mail]
+  groups.csv:
+    path: task/groups.csv
+    stage: stg.groups
+    header: [id, owner_id, group_name, created_date]
+    business_key: [group_id]
+    fixture: {records: 9, wrapped: 0}
+    fields:
+      id:
+        stage_column: group_id
+        parser: id
+        nullable: false
+        dv_targets: [h_groups.group_id]
+      owner_id:
+        stage_column: owner_id
+        parser: id
+        nullable: false
+        dv_targets: [h_people.person_id]
+      group_name:
+        stage_column: title
+        type: VARCHAR(512)
+        nullable: true
+        dv_targets: [s_group_info.title]
+      created_date:
+        stage_column: created_date
+        parser: source_timestamp
+        nullable: true
+        dv_targets: [h_groups.created_date]
+  chats.csv:
+    path: task/chats.csv
+    stage: stg.chats
+    header: [msg_id, msg_time, msg_from, msg_to, text_message, msg_group_id]
+    business_key: [msg_id]
+    fixture: {records: 10, wrapped: 5}
+    fields:
+      msg_id:
+        stage_column: msg_id
+        parser: id
+        nullable: false
+        dv_targets: [h_chats.msg_id]
+      msg_time:
+        stage_column: msg_time
+        parser: message_timestamp
+        nullable: false
+        dv_targets: [h_chats.msg_time]
+      msg_from:
+        stage_column: msg_from
+        parser: id
+        nullable: false
+        dv_targets: [h_people.person_id, s_chat_info.msg_from]
+      msg_to:
+        stage_column: msg_to
+        parser: id
+        nullable: false
+        dv_targets: [h_people.person_id, s_chat_info.msg_to]
+      text_message:
+        stage_column: text_msg
+        type: VARCHAR(65000)
+        nullable: false
+        dv_targets: [s_chat_info.text_msg]
+      msg_group_id:
+        stage_column: msg_group_id
+        parser: id
+        nullable: false
+        dv_targets: [h_groups.group_id]
+    derived_stage_columns:
+      msg_time_raw: {type: VARCHAR(29), nullable: false, from: msg_time}
+
+vault_derivations:
+  h_people:
+    union_distinct: [stg.people.person_id, stg.groups.owner_id, stg.chats.msg_from, stg.chats.msg_to]
+  h_groups:
+    union_distinct: [stg.groups.group_id, stg.chats.msg_group_id]
+    created_date_from: stg.groups.created_date
+    created_date_if_unknown: null
+  h_chats:
+    from: stg.chats
+  l_chat_owners:
+    pairs_from:
+      - [stg.groups.owner_id, stg.groups.group_id]
+  l_person_chat:
+    pairs_from:
+      - [stg.chats.msg_from, stg.chats.msg_id]
+      - [stg.chats.msg_to, stg.chats.msg_id]
+    distinct: true
+    change_policy: 'Сохраняются текущие пары сообщения. При изменении сторон состав пар обновляется, предыдущие стороны остаются в ops.dv_chat_history.'
+  l_groups:
+    pairs_from:
+      - [stg.chats.msg_id, stg.chats.msg_group_id]
+    change_policy: 'Сохраняется текущая группа сообщения. При смене группы связь заменяется, предыдущая группа остаётся в ops.dv_chat_history.'
+  s_person_info:
+    from: stg.people
+  s_group_info:
+    from: 'stg."groups"'
+    status: null
+  s_chat_info:
+    from: stg.chats
+    status: null
+  common:
+    hash_keys_from: contracts/dv_schema.yaml#hash_keys
+    source: social_network
+    load_date_from: stg.load_batches.load_date
+    batch_conflict_policy: 'Правило проверяет принятые строки, которые фактически присутствуют в типизированных таблицах stg одной партии. Различающиеся состояния одного бизнес-ключа вызывают CONFLICTING_STAGED_ROWS и откат транзакции Data Vault. Совпадающие состояния сводятся к одной записи.'

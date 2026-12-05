@@ -1,0 +1,19 @@
+jobs:
+  - dag_id: social_network_load
+    dag_file: social_network_load.py
+    cron: "*/15 * * * *"
+    timezone: Europe/Moscow
+    enabled: true
+    catchup: false
+    effective_from: "2026-12-05T00:00:00+03:00"
+    start_grace_seconds: 300
+    max_duration_seconds: 300
+    # Optional intervals of planned downtime, with inclusive start and exclusive end.
+    disabled_windows: []
+    tasks:
+      discover_files: []
+      parse_and_validate: [discover_files]
+      load_staging: [parse_and_validate]
+      load_vault: [load_staging]
+      validate_vault: [load_vault]
+      refresh_analytics: [validate_vault]

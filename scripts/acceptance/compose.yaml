@@ -1,0 +1,25 @@
+# Use after the main compose.yaml with a separate Compose project and test inputs.
+x-dag-mount: &dag-mount ${ACCEPTANCE_DIR:?set ACCEPTANCE_DIR}/dags:/project/dags:ro
+
+services:
+  vertica-init:
+    volumes:
+      - ${ACCEPTANCE_DIR:?set ACCEPTANCE_DIR}:/acceptance:ro
+  airflow-scheduler:
+    environment:
+      SOURCE_DIR: /acceptance/inbox
+    volumes:
+      - *dag-mount
+      - ${ACCEPTANCE_DIR:?set ACCEPTANCE_DIR}/inbox:/acceptance/inbox:ro
+  airflow-dag-processor:
+    environment:
+      AIRFLOW__DAG_PROCESSOR__MIN_FILE_PROCESS_INTERVAL: '5'
+      AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL: '5'
+    volumes:
+      - *dag-mount
+  monitoring:
+    environment:
+      MONITOR_POLL_SECONDS: '5'
+      MONITOR_STALE_SECONDS: '30'
+    volumes:
+      - ${ACCEPTANCE_DIR:?set ACCEPTANCE_DIR}/config:/project/config:ro
