@@ -1,0 +1,83 @@
+x-postgres-client: &postgres-client
+  PGHOST: postgres
+  PGDATABASE: tours
+  PGUSER: lab
+  PGPASSWORD: ${POSTGRES_PASSWORD:-lab_local}
+  PGCONNECT_TIMEOUT: 5
+
+services:
+  postgres:
+    image: postgres:17.11
+    environment:
+      POSTGRES_DB: tours
+      POSTGRES_USER: lab
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-lab_local}
+      TZ: Europe/Moscow
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./db/init/10_schema.sql:/docker-entrypoint-initdb.d/10_schema.sql:ro
+      - ./db/init/20_load.sql:/docker-entrypoint-initdb.d/20_load.sql:ro
+      - ./db/init/30_demo.sql:/docker-entrypoint-initdb.d/30_demo.sql:ro
+      - ./db/init/40_backfill.sql:/docker-entrypoint-initdb.d/40_backfill.sql:ro
+      - ./reports/90_views.sql:/docker-entrypoint-initdb.d/90_views.sql:ro
+      - ./reports/95_dashboard_views.sql:/docker-entrypoint-initdb.d/95_dashboard_views.sql:ro
+      - ./reports:/reports:ro
+      - ./tests:/tests:ro
+      - ./db/tests:/db-tests:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "lab", "-d", "tours"]
+      interval: 3s
+      timeout: 3s
+      retries: 45
+
+  airflow:
+    image: apache/airflow:3.2.2-python3.12
+    command: standalone
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *postgres-client
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DEFAULT_TIMEZONE: Europe/Moscow
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+      AIRFLOW__CORE__PARALLELISM: 2
+      AIRFLOW__API__WORKERS: 1
+      AIRFLOW__WORKERS__EXECUTION_API_TIMEOUT: 30
+      PYTHONDONTWRITEBYTECODE: "1"
+    ports:
+      - "127.0.0.1:${AIRFLOW_PORT:-8080}:8080"
+    volumes:
+      - airflow_data:/opt/airflow
+      - ./dags:/opt/airflow/dags:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 24
+
+  dashboard:
+    # В этом же образе уже есть Python и psycopg2.
+    image: apache/airflow:3.2.2-python3.12
+    entrypoint: ["python", "-u", "/app/server.py"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *postgres-client
+      PGOPTIONS: "-c default_transaction_read_only=on -c statement_timeout=15000"
+    ports:
+      - "127.0.0.1:${DASHBOARD_PORT:-8090}:8090"
+    volumes:
+      - ./dashboards:/app:ro
+      - ./reports:/reports:ro
+      - ./tests:/tests:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8090/health"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+volumes:
+  pg_data:
+  airflow_data:

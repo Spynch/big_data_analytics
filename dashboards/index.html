@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Маршрут · Аналитика туров</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap head">
+      <div class="wordmark">
+        <svg width="35" height="35" viewBox="0 0 36 36" aria-hidden="true">
+          <circle cx="18" cy="18" r="18" fill="#087966"/>
+          <path d="M7 25 15 13 29 8 21 21Z" fill="#b9f1dc"/>
+          <path d="m7 25 10-7 12-10-8 13z" fill="white"/>
+          <circle cx="18" cy="17" r="2" fill="#087966"/>
+        </svg>
+        Маршрут
+      </div>
+      <nav aria-label="Разделы аналитики">
+        <a href="#overview">Бронирования</a>
+        <a href="#hotels">Отели</a>
+        <a href="#trends">История цен</a>
+      </nav>
+      <button id="refresh" type="button" title="Получить свежие данные">
+        <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor"
+             stroke-linecap="round" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+          <path d="M17 8a7 7 0 1 0-1 6m1-11v5h-5"/>
+        </svg>
+        Обновить
+      </button>
+    </div>
+  </header>
+  <main class="wrap">
+    <p id="status" role="status">Загружаем данные…</p>
+    <div id="view"></div>
+  </main>
+  <div id="tip" hidden></div>
+</body>
+</html>
